@@ -1,0 +1,460 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java
+index 7c46423..38ed5b2 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java
+@@ -7929,6 +7929,9 @@ public class MessageObject {
+             captionSummarized = false;
+             captionTranslated = false;
+         }
++        if (text != null && (entities == null || entities.isEmpty())) {
++            text = SafeGramFilter.visual(text).toString();
++        }
+         if (!isMediaEmpty() && !(getMedia(messageOwner) instanceof TLRPC.TL_messageMediaGame) && !TextUtils.isEmpty(text)) {
+             caption = Emoji.replaceEmoji(text, Theme.chat_msgTextPaint.getFontMetricsInt(), false);
+             caption = replaceAnimatedEmoji(caption, entities, Theme.chat_msgTextPaint.getFontMetricsInt(), false);
+@@ -9016,6 +9019,9 @@ public class MessageObject {
+         if (type != TYPE_TEXT && type != TYPE_EMOJIS && type != TYPE_STORY_MENTION || messageOwner.peer_id == null || TextUtils.isEmpty(messageText) && !isBotPendingDraft) {
+             return;
+         }
++        if (messageOwner.entities == null || messageOwner.entities.isEmpty()) {
++            messageText = SafeGramFilter.visual(messageText);
++        }
+         boolean hasUrls = applyEntities();
+         boolean noforwards = messageOwner != null && messageOwner.noforwards;
+         if (!noforwards) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramFilter.java b/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramFilter.java
+index 863b2d8..5459dab 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramFilter.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramFilter.java
+@@ -1,42 +1,99 @@
+ package org.telegram.messenger;
+ 
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.text.SpannableStringBuilder;
+ import android.text.TextUtils;
+-import java.text.Normalizer;
+-import java.util.Locale;
+ 
+-/** On-device strict text filter used by SafeGram. It never uploads message text. */
++import org.telegram.tgnet.TLRPC;
++
++import java.util.ArrayList;
++
++/** SafeGram settings and their hooks. Everything runs on the device. */
+ public final class SafeGramFilter {
+     private SafeGramFilter() {}
+ 
+-    // Deliberately conservative root matching catches inflections and many obfuscations.
+-    private static final String[] BLOCKED_ROOTS = {
+-        "хуй", "хуе", "хуя", "хуи", "пизд", "еба", "ебл", "ебу", "ёб", "бля", "бляд",
+-        "сука", "суч", "мудак", "мудил", "гандон", "залуп", "манда", "шлюх", "пидор",
+-        "педик", "нахуй", "похуй", "дохуя", "заеб", "уеб", "выеб", "наеб", "долбоеб",
+-        "f u c k", "fuck", "shit", "bitch", "cunt", "motherfucker", "asshole"
+-    };
+-
+-    public static boolean shouldHide(CharSequence value) {
+-        if (TextUtils.isEmpty(value)) return false;
+-        String s = Normalizer.normalize(value.toString().toLowerCase(Locale.ROOT), Normalizer.Form.NFKD);
+-        s = s.replaceAll("[\\p{M}]", "");
+-        s = s.replace('ё', 'е').replace('0', 'о').replace('3', 'з').replace('4', 'ч')
+-             .replace('@', 'а').replace('$', 'с').replace('1', 'и').replace('!', 'и');
+-        // Remove punctuation/spacing to catch forms such as х.у.й and п и з д а.
+-        StringBuilder compact = new StringBuilder(s.length());
+-        for (int i = 0; i < s.length(); i++) {
+-            char c = s.charAt(i);
+-            if (Character.isLetterOrDigit(c)) compact.append(c);
+-        }
+-        String normalized = compact.toString();
+-        for (String root : BLOCKED_ROOTS) {
+-            String r = root.replace(" ", "");
+-            if (normalized.contains(r)) return true;
++    public static final String HIDE_SWEAR = "hide_swear";
++    public static final String HIDE_ADULT = "hide_adult";
++    public static final String HIDE_GORE = "hide_gore";
++    public static final String REPLACE_OUTGOING = "replace_outgoing";
++    public static final String REPLACE_VISUAL = "replace_visual";
++    public static final String AUTOCORRECT = "autocorrect";
++
++    // Cells ask on every frame, so the regex result is remembered per text.
++    private static final android.util.LruCache<String, Integer> CACHE = new android.util.LruCache<>(500);
++
++    private static int flags(String text) {
++        Integer cached = CACHE.get(text);
++        if (cached == null) {
++            cached = (SafeGramText.hasSwear(text) ? 1 : 0)
++                    | (SafeGramText.hasAdult(text) ? 2 : 0)
++                    | (SafeGramText.hasGore(text) ? 4 : 0);
++            CACHE.put(text, cached);
+         }
+-        return false;
++        return cached;
++    }
++
++    private static SharedPreferences preferences() {
++        return ApplicationLoader.applicationContext.getSharedPreferences("safegram", Context.MODE_PRIVATE);
++    }
++
++    public static boolean isEnabled(String key) {
++        return preferences().getBoolean(key, false);
++    }
++
++    public static void setEnabled(String key, boolean value) {
++        preferences().edit().putBoolean(key, value).apply();
+     }
+ 
+     public static boolean shouldHide(MessageObject message) {
+-        return message != null && shouldHide(message.messageText);
++        if (message == null || message.messageOwner == null) return false;
++        boolean swear = isEnabled(HIDE_SWEAR);
++        boolean adult = isEnabled(HIDE_ADULT);
++        boolean gore = isEnabled(HIDE_GORE);
++        if (!swear && !adult && !gore) return false;
++        if (adult && message.isSensitive()) return true;
++        String text = message.messageOwner.message;
++        if (TextUtils.isEmpty(text)) return false;
++        int wanted = (swear ? 1 : 0) | (adult ? 2 : 0) | (gore ? 4 : 0);
++        return (flags(text) & wanted) != 0;
++    }
++
++    /** Display only: the stored message is not changed. */
++    public static CharSequence visual(CharSequence value) {
++        if (TextUtils.isEmpty(value) || !isEnabled(REPLACE_VISUAL)) return value;
++        ArrayList<SafeGramText.Edit> edits = SafeGramText.swearEdits(value.toString());
++        if (edits.isEmpty()) return value;
++        SpannableStringBuilder result = new SpannableStringBuilder(value);
++        for (SafeGramText.Edit edit : edits) {
++            result.replace(edit.start, edit.end, edit.value);
++        }
++        return result;
++    }
++
++    /** Rewrites a message or caption before it is sent; formatting entities are moved along. */
++    public static String outgoing(String text, ArrayList<TLRPC.MessageEntity> entities) {
++        if (TextUtils.isEmpty(text) || text.startsWith("/")) return text;
++        // Links, code and mentions must not be touched by autocorrect.
++        if (isEnabled(AUTOCORRECT) && (entities == null || entities.isEmpty()) && !text.contains("://")) {
++            text = SafeGramText.apply(text, SafeGramText.autocorrectEdits(text));
++        }
++        if (isEnabled(REPLACE_OUTGOING)) {
++            ArrayList<SafeGramText.Edit> edits = SafeGramText.swearEdits(text);
++            text = SafeGramText.apply(text, edits);
++            if (entities != null) {
++                for (SafeGramText.Edit edit : edits) {
++                    int delta = edit.value.length() - (edit.end - edit.start);
++                    for (TLRPC.MessageEntity entity : entities) {
++                        if (entity.offset >= edit.end) {
++                            entity.offset += delta;
++                        } else if (entity.offset + entity.length > edit.start) {
++                            entity.length = Math.max(0, entity.length + delta);
++                        }
++                    }
++                }
++            }
++        }
++        return text;
+     }
+ }
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramText.java b/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramText.java
+new file mode 100644
+index 0000000..e24869d
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramText.java
+@@ -0,0 +1,170 @@
++package org.telegram.messenger;
++
++import java.util.ArrayList;
++import java.util.Locale;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/** Pure text rules of SafeGram: no Android classes, works fully on device. */
++public final class SafeGramText {
++    private SafeGramText() {}
++
++    /** Replace [start, end) of the current text with value. */
++    public static final class Edit {
++        public final int start, end;
++        public final String value;
++        Edit(int start, int end, String value) {
++            this.start = start;
++            this.end = end;
++            this.value = value;
++        }
++    }
++
++    private static final class Rule {
++        final Pattern pattern;
++        final String value;
++        Rule(String regex, String value) {
++            this.pattern = Pattern.compile("(?<![\\p{L}\\p{N}_@#/.])(?:" + regex + ")(?![\\p{L}\\p{N}_])",
++                    Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
++            this.value = value;
++        }
++    }
++
++    // Order matters: the more specific form goes first. Whole words only, so "тебя" or "рубля" do not match.
++    private static final Rule[] SWEAR = {
++            new Rule("нахуй|на хуй|нахер|нахрен", "подальше"),
++            new Rule("похуй|по хуй|похую", "всё равно"),
++            new Rule("нихуя|ни хуя", "ничего"),
++            new Rule("дохуя", "очень много"),
++            new Rule("охуенн(?:о|ый|ая|ое|ые)", "отлично"),
++            new Rule("(?:о|а)хуеть|офигеть", "ничего себе"),
++            new Rule("хуйня|хуйню|хуйни|хуйней", "ерунда"),
++            new Rule("хуев(?:о|ый|ая|ое|ые)", "плохо"),
++            new Rule("ху[йяе][\\p{L}]*", "фигня"),
++            new Rule("пиздец", "кошмар"),
++            new Rule("пиздат(?:о|ый|ая|ое|ые)", "отлично"),
++            new Rule("(?:с)?пизд(?:ил|ила|или|ить)", "украл"),
++            new Rule("[\\p{L}]{0,4}пизд[\\p{L}]*", "кошмар"),
++            new Rule("бля(?:дь|ть)?", "блин"),
++            new Rule("бляд[\\p{L}]*", "блин"),
++            new Rule("(?:за|у|вы|на|про|по|отъ|разъ|въ|съ|до|пере|при)[её]б[\\p{L}]*", "достал"),
++            new Rule("долбо[её]б[\\p{L}]*", "чудак"),
++            new Rule("[её]ба(?:ть|л|ла|ли|н|ный|ная|ное|ные|ный в рот|нутый|нутая|ло|льник)", "ужас"),
++            new Rule("сук(?:а|и|у|ой)|сучк(?:а|и|у|ой)|сучар(?:а|ы)", "вредина"),
++            new Rule("муда(?:к|ки|ка|ков)|мудил(?:а|ы)", "чудак"),
++            new Rule("(?:гандон|пид[оа]р|педик|залуп)[\\p{L}]*", "негодник"),
++            new Rule("шлюх[\\p{L}]*", "грубиян"),
++            new Rule("fuck(?:ing|ed|er|s)?", "darn"),
++            new Rule("motherfucker|asshole|bitch(?:es)?|cunt", "meanie"),
++            new Rule("(?:bull)?shit", "nonsense"),
++    };
++
++    private static final Pattern ADULT = Pattern.compile(
++            "(?<!\\p{L})(?:порн[\\p{L}]*|porn[\\p{L}]*|хентай|hentai|onlyfans|онлифанс|эротик[\\p{L}]*|голые фото|nsfw|xxx|18\\+)",
++            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
++
++    private static final Pattern GORE = Pattern.compile(
++            "(?<!\\p{L})(?:расчлен[\\p{L}]*|обезглавл[\\p{L}]*|отрезанн(?:ая|ую|ой) голов[\\p{L}]*|кишки|снафф|gore|snuff|beheading|dismember[\\p{L}]*)",
++            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
++
++    // х.у.й, б л я: single letters split by dots, spaces, dashes or stars.
++    private static final Pattern SPLIT = Pattern.compile("(?<!\\p{L})(?:\\p{L}[ .*_\\-]+){2,}\\p{L}(?!\\p{L})");
++
++    public static boolean hasSwear(String text) {
++        Matcher m = SPLIT.matcher(text);
++        StringBuffer joined = new StringBuffer();
++        while (m.find()) {
++            m.appendReplacement(joined, Matcher.quoteReplacement(m.group().replaceAll("[ .*_\\-]", "")));
++        }
++        m.appendTail(joined);
++        for (Rule rule : SWEAR) {
++            if (rule.pattern.matcher(text).find() || rule.pattern.matcher(joined).find()) return true;
++        }
++        return false;
++    }
++
++    public static boolean hasAdult(String text) {
++        return ADULT.matcher(text).find();
++    }
++
++    public static boolean hasGore(String text) {
++        return GORE.matcher(text).find();
++    }
++
++    public static ArrayList<Edit> swearEdits(String text) {
++        ArrayList<Edit> edits = new ArrayList<>();
++        StringBuilder current = new StringBuilder(text);
++        for (Rule rule : SWEAR) {
++            Matcher m = rule.pattern.matcher(current.toString());
++            int shift = 0;
++            while (m.find()) {
++                Edit edit = new Edit(m.start() + shift, m.end() + shift, keepCase(m.group(), rule.value));
++                current.replace(edit.start, edit.end, edit.value);
++                edits.add(edit);
++                shift += edit.value.length() - (edit.end - edit.start);
++            }
++        }
++        return edits;
++    }
++
++    private static final String[][] TYPOS = {
++            {"щас", "сейчас"}, {"ща", "сейчас"}, {"сдесь", "здесь"}, {"зделать", "сделать"}, {"зделал", "сделал"},
++            {"симпотичный", "симпатичный"}, {"придти", "прийти"}, {"извени", "извини"}, {"пожалуста", "пожалуйста"},
++            {"пожайлуста", "пожалуйста"}, {"вообщем", "в общем"}, {"вобщем", "в общем"}, {"вобще", "вообще"},
++            {"ваще", "вообще"}, {"што", "что"}, {"чтоли", "что ли"}, {"какбудто", "как будто"},
++            {"потомучто", "потому что"}, {"сегодя", "сегодня"}, {"севодня", "сегодня"}, {"будующий", "будущий"},
++            {"следущий", "следующий"}, {"агенство", "агентство"}, {"помойму", "по-моему"}, {"тоесть", "то есть"},
++            {"нету", "нет"}, {"прив", "привет"}, {"спс", "спасибо"}, {"пж", "пожалуйста"},
++    };
++    private static final Rule[] TYPO_RULES = new Rule[TYPOS.length];
++    static {
++        for (int i = 0; i < TYPOS.length; i++) {
++            TYPO_RULES[i] = new Rule(TYPOS[i][0], TYPOS[i][1]);
++        }
++    }
++
++    private static final Pattern COMMA = Pattern.compile("(?<=\\p{L})(?<! и| а| но| не)( )(?=(?:а|но|чтобы)(?!\\p{L}))",
++            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
++    private static final Pattern SPACE_BEFORE = Pattern.compile("(?<=\\p{L}) +(?=[,!?;](?:\\s|$))");
++    private static final Pattern SPACE_AFTER = Pattern.compile("(?<=\\p{L}[,!?;])(?=\\p{L})");
++
++    /** Common typos, spacing, commas and the first capital letter. Not a full spell checker. */
++    public static ArrayList<Edit> autocorrectEdits(String text) {
++        ArrayList<Edit> edits = new ArrayList<>();
++        StringBuilder current = new StringBuilder(text);
++        for (Rule rule : TYPO_RULES) {
++            apply(rule.pattern, rule.value, current, edits);
++        }
++        apply(SPACE_BEFORE, "", current, edits);
++        apply(SPACE_AFTER, " ", current, edits);
++        apply(COMMA, ", ", current, edits);
++        if (current.length() > 0 && !current.toString().startsWith("http") && Character.isLowerCase(current.charAt(0))) {
++            edits.add(new Edit(0, 1, current.substring(0, 1).toUpperCase(Locale.ROOT)));
++        }
++        return edits;
++    }
++
++    private static void apply(Pattern pattern, String value, StringBuilder current, ArrayList<Edit> edits) {
++        Matcher m = pattern.matcher(current.toString());
++        int shift = 0;
++        while (m.find()) {
++            Edit edit = new Edit(m.start() + shift, m.end() + shift, keepCase(m.group(), value));
++            current.replace(edit.start, edit.end, edit.value);
++            edits.add(edit);
++            shift += edit.value.length() - (edit.end - edit.start);
++        }
++    }
++
++    private static String keepCase(String from, String to) {
++        if (to.isEmpty() || from.isEmpty() || !Character.isUpperCase(from.charAt(0))) return to;
++        return to.substring(0, 1).toUpperCase(Locale.ROOT) + to.substring(1);
++    }
++
++    public static String apply(String text, ArrayList<Edit> edits) {
++        StringBuilder result = new StringBuilder(text);
++        for (Edit edit : edits) {
++            result.replace(edit.start, edit.end, edit.value);
++        }
++        return result.toString();
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
+index d667d9c..9a57ee7 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
+@@ -4441,6 +4441,15 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+     public void sendMessage(SendMessageParams sendMessageParams) {
+         final SendMessageChatArguments sendMessageChatArguments = sendMessageParams.sendMessageChatArguments != null ?
+                 sendMessageParams.sendMessageChatArguments : SendMessageChatArguments.EMPTY;
++        if (sendMessageParams.retryMessageObject == null) {
++            // SafeGram: autocorrect and clean up what the user typed.
++            if (sendMessageParams.message != null) {
++                sendMessageParams.message = SafeGramFilter.outgoing(sendMessageParams.message, sendMessageParams.entities);
++            }
++            if (sendMessageParams.caption != null) {
++                sendMessageParams.caption = SafeGramFilter.outgoing(sendMessageParams.caption, sendMessageParams.entities);
++            }
++        }
+         String message = sendMessageParams.message;
+         String caption = sendMessageParams.caption;
+         TLRPC.MessageMedia location = sendMessageParams.location;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
+index 9001597..07472ee 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
+@@ -11,6 +11,7 @@ package org.telegram.ui;
+ import static org.telegram.messenger.AndroidUtilities.dp;
+ import static org.telegram.messenger.LocaleController.getString;
+ 
++import org.telegram.messenger.SafeGramFilter;
+ import android.Manifest;
+ import android.animation.ObjectAnimator;
+ import android.app.Activity;
+@@ -166,6 +167,7 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+     private int raiseToListenRow;
+     private int nextMediaTapRow;
+     private int sendByEnterRow;
++    private int safeGramRow;
+     private int saveToGalleryOption1Row;
+     private int saveToGalleryOption2Row;
+     private int saveToGallerySectionRow;
+@@ -697,6 +699,7 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+         raiseToListenRow = -1;
+         nextMediaTapRow = -1;
+         sendByEnterRow = -1;
++        safeGramRow = -1;
+         saveToGalleryOption1Row = -1;
+         saveToGalleryOption2Row = -1;
+         saveToGallerySectionRow = -1;
+@@ -812,6 +815,7 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+                 sensitiveContentRow = rowCount++;
+             }
+             sendByEnterRow = rowCount++;
++            safeGramRow = rowCount++;
+             distanceRow = rowCount++;
+             otherSectionRow = rowCount++;
+         } else {
+@@ -1230,6 +1234,8 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+                 presentFragment(new WallpapersListActivity(WallpapersListActivity.TYPE_ALL));
+             } else if (position == changeUserColor) {
+                 presentFragment(new PeerColorActivity(0).setOnApplied(this));
++            } else if (position == safeGramRow) {
++                showSafeGramDialog();
+             } else if (position == sendByEnterRow) {
+                 SharedPreferences preferences = MessagesController.getGlobalMainSettings();
+                 boolean send = preferences.getBoolean("send_by_enter", false);
+@@ -2577,7 +2583,9 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+             switch (holder.getItemViewType()) {
+                 case TYPE_TEXT_SETTING: {
+                     TextSettingsCell cell = (TextSettingsCell) holder.itemView;
+-                    if (position == nightThemeRow) {
++                    if (position == safeGramRow) {
++                        cell.setText("SafeGram", false);
++                    } else if (position == nightThemeRow) {
+                         if (Theme.selectedAutoNightType == Theme.AUTO_NIGHT_TYPE_NONE || Theme.getCurrentNightTheme() == null) {
+                             cell.setTextAndValue(getString(R.string.AutoNightTheme), getString(R.string.AutoNightThemeOff), false);
+                         } else {
+@@ -2870,6 +2878,8 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+                 return TYPE_TEXT_SIZE;
+             } else if (position == chatListRow) {
+                 return TYPE_CHAT_LIST;
++            } else if (position == safeGramRow) {
++                return TYPE_TEXT_SETTING;
+             } else if (position == nightThemeRow || position == browserRow) {
+                 return TYPE_NIGHT_THEME;
+             } else if (position == themeListRow) {
+@@ -2904,6 +2914,41 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+         }
+     }
+ 
++    private void showSafeGramDialog() {
++        final Context context = getParentActivity();
++        if (context == null) {
++            return;
++        }
++        final String[] keys = {
++                SafeGramFilter.HIDE_SWEAR, SafeGramFilter.HIDE_ADULT, SafeGramFilter.HIDE_GORE,
++                SafeGramFilter.REPLACE_OUTGOING, SafeGramFilter.REPLACE_VISUAL, SafeGramFilter.AUTOCORRECT
++        };
++        final String[] titles = {
++                "Скрывать маты", "Скрывать 18+", "Скрывать жестокость",
++                "Заменять мои маты", "Заменять все маты (визуально)", "Автоисправление"
++        };
++        android.widget.LinearLayout layout = new android.widget.LinearLayout(context);
++        layout.setOrientation(android.widget.LinearLayout.VERTICAL);
++        for (int i = 0; i < keys.length; i++) {
++            final String key = keys[i];
++            final TextCheckCell cell = new TextCheckCell(context);
++            cell.setTextAndCheck(titles[i], SafeGramFilter.isEnabled(key), i != keys.length - 1);
++            cell.setOnClickListener(v -> {
++                boolean value = !SafeGramFilter.isEnabled(key);
++                SafeGramFilter.setEnabled(key, value);
++                cell.setChecked(value);
++            });
++            layout.addView(cell, new android.widget.LinearLayout.LayoutParams(-1, -2));
++        }
++        android.widget.ScrollView scrollView = new android.widget.ScrollView(context);
++        scrollView.addView(layout);
++        AlertDialog.Builder builder = new AlertDialog.Builder(context);
++        builder.setTitle("SafeGram");
++        builder.setView(scrollView);
++        builder.setPositiveButton("OK", null);
++        showDialog(builder.create());
++    }
++
+     @Override
+     public ArrayList<ThemeDescription> getThemeDescriptions() {
+         ArrayList<ThemeDescription> themeDescriptions = new ArrayList<>();
