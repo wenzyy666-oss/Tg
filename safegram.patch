@@ -1,3 +1,28 @@
+diff --git a/TMessagesProj/jni/tgnet/Defines.h b/TMessagesProj/jni/tgnet/Defines.h
+index f33109f..2b6dbea 100644
+--- a/TMessagesProj/jni/tgnet/Defines.h
++++ b/TMessagesProj/jni/tgnet/Defines.h
+@@ -28,7 +28,7 @@
+ #define DOWNLOAD_CONNECTIONS_COUNT 8
+ #define UPLOAD_CONNECTIONS_COUNT 8
+ #define CONNECTION_BACKGROUND_KEEP_TIME 10000
+-#define MAX_ACCOUNT_COUNT 5
++#define MAX_ACCOUNT_COUNT 16
+ #define USE_DELEGATE_HOST_RESOLVE
+ 
+ #define USE_IPV4_ONLY 0
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
+index 6898ab9..f126cb3 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
+@@ -194,6 +194,7 @@ public class ApplicationLoader extends Application {
+             return;
+         }
+         applicationInited = true;
++        SafeGramFilter.applyApi();
+         NativeLoader.initNativeLibs(ApplicationLoader.applicationContext);
+ 
+         try {
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java
 index 7c46423..38ed5b2 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java
@@ -22,11 +47,23 @@ index 7c46423..38ed5b2 100644
          boolean hasUrls = applyEntities();
          boolean noforwards = messageOwner != null && messageOwner.noforwards;
          if (!noforwards) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+index 5e8a3a7..7d21c8c 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+@@ -19904,6 +19904,7 @@ public class MessagesController extends BaseController implements NotificationCe
+     }
+ 
+     public SponsoredMessagesInfo getSponsoredMessages(long dialogId) {
++        if (true) return null; // SafeGram: no ads
+         SponsoredMessagesInfo info = sponsoredMessages.get(dialogId);
+         if (info != null && (info.loading || Math.abs(SystemClock.elapsedRealtime() - info.loadTime) <= 5 * 60 * 1000)) {
+             return info;
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramFilter.java b/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramFilter.java
-index 863b2d8..5459dab 100644
+index 863b2d8..329a892 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramFilter.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramFilter.java
-@@ -1,42 +1,99 @@
+@@ -1,42 +1,202 @@
  package org.telegram.messenger;
  
 +import android.content.Context;
@@ -69,12 +106,17 @@ index 863b2d8..5459dab 100644
 -        for (String root : BLOCKED_ROOTS) {
 -            String r = root.replace(" ", "");
 -            if (normalized.contains(r)) return true;
+-        }
+-        return false;
 +    public static final String HIDE_SWEAR = "hide_swear";
 +    public static final String HIDE_ADULT = "hide_adult";
 +    public static final String HIDE_GORE = "hide_gore";
 +    public static final String REPLACE_OUTGOING = "replace_outgoing";
 +    public static final String REPLACE_VISUAL = "replace_visual";
 +    public static final String AUTOCORRECT = "autocorrect";
++    public static final String WORD_ONLY = "word_only";
++    public static final String ISLAND = "island";
++    public static final String REMOTE_THEME = "remote_theme";
 +
 +    // Cells ask on every frame, so the regex result is remembered per text.
 +    private static final android.util.LruCache<String, Integer> CACHE = new android.util.LruCache<>(500);
@@ -86,8 +128,7 @@ index 863b2d8..5459dab 100644
 +                    | (SafeGramText.hasAdult(text) ? 2 : 0)
 +                    | (SafeGramText.hasGore(text) ? 4 : 0);
 +            CACHE.put(text, cached);
-         }
--        return false;
++        }
 +        return cached;
 +    }
 +
@@ -96,7 +137,69 @@ index 863b2d8..5459dab 100644
 +    }
 +
 +    public static boolean isEnabled(String key) {
-+        return preferences().getBoolean(key, false);
++        return preferences().getBoolean(key, ISLAND.equals(key) || REMOTE_THEME.equals(key));
++    }
++
++    public static int apiId() {
++        return preferences().getInt("api_id", 0);
++    }
++
++    public static String apiHash() {
++        return preferences().getString("api_hash", "");
++    }
++
++    public static void setApi(int id, String hash) {
++        preferences().edit().putInt("api_id", id).putString("api_hash", hash).apply();
++    }
++
++    /** Called once at start, before the network library is created. */
++    public static void applyApi() {
++        try {
++            int id = apiId();
++            String hash = apiHash();
++            if (id > 0 && hash.length() == 32) {
++                BuildVars.APP_ID = id;
++                BuildVars.APP_HASH = hash;
++            }
++        } catch (Throwable ignore) {
++        }
++    }
++
++    public static String rawString(String key, String def) {
++        return preferences().getString(key, def);
++    }
++
++    public static void setRawString(String key, String value) {
++        preferences().edit().putString(key, value).apply();
++    }
++
++    public static boolean isEnabledRaw(String key, boolean def) {
++        return preferences().getBoolean(key, def);
++    }
++
++    public static void setEnabledRaw(String key, boolean value) {
++        preferences().edit().putBoolean(key, value).apply();
++    }
++
++    public static java.util.Set<String> shadowIds() {
++        return new java.util.TreeSet<>(preferences().getStringSet("shadow_ids", new java.util.HashSet<>()));
++    }
++
++    public static void shadowAdd(long id) {
++        java.util.Set<String> set = shadowIds();
++        set.add(String.valueOf(id));
++        preferences().edit().putStringSet("shadow_ids", set).apply();
++    }
++
++    public static void shadowRemove(String id) {
++        java.util.Set<String> set = shadowIds();
++        set.remove(id);
++        preferences().edit().putStringSet("shadow_ids", set).apply();
++    }
++
++    private static boolean isShadowed(MessageObject message) {
++        java.util.Set<String> set = preferences().getStringSet("shadow_ids", null);
++        return set != null && !set.isEmpty() && message.isFromUser() && set.contains(String.valueOf(message.getFromChatId()));
 +    }
 +
 +    public static void setEnabled(String key, boolean value) {
@@ -106,7 +209,8 @@ index 863b2d8..5459dab 100644
      public static boolean shouldHide(MessageObject message) {
 -        return message != null && shouldHide(message.messageText);
 +        if (message == null || message.messageOwner == null) return false;
-+        boolean swear = isEnabled(HIDE_SWEAR);
++        if (isShadowed(message)) return true;
++        boolean swear = isEnabled(HIDE_SWEAR) && !isEnabled(WORD_ONLY);
 +        boolean adult = isEnabled(HIDE_ADULT);
 +        boolean gore = isEnabled(HIDE_GORE);
 +        if (!swear && !adult && !gore) return false;
@@ -117,16 +221,63 @@ index 863b2d8..5459dab 100644
 +        return (flags(text) & wanted) != 0;
 +    }
 +
++    /** Short reason shown next to the time of a hidden message. */
++    public static String reason(MessageObject message) {
++        if (message == null || message.messageOwner == null) return "";
++        if (isShadowed(message)) return "теневой бан";
++        String text = message.messageOwner.message;
++        if (TextUtils.isEmpty(text)) return message.isSensitive() ? "18+" : "";
++        int f = flags(text);
++        StringBuilder sb = new StringBuilder();
++        if ((f & 1) != 0 && isEnabled(HIDE_SWEAR)) sb.append("мат");
++        if ((f & 2) != 0 && isEnabled(HIDE_ADULT) || message.isSensitive() && isEnabled(HIDE_ADULT)) sb.append(sb.length() > 0 ? ", 18+" : "18+");
++        if ((f & 4) != 0 && isEnabled(HIDE_GORE)) sb.append(sb.length() > 0 ? ", жестокость" : "жестокость");
++        return sb.length() > 0 ? "в сообщении: " + sb : "";
++    }
++
 +    /** Display only: the stored message is not changed. */
 +    public static CharSequence visual(CharSequence value) {
-+        if (TextUtils.isEmpty(value) || !isEnabled(REPLACE_VISUAL)) return value;
-+        ArrayList<SafeGramText.Edit> edits = SafeGramText.swearEdits(value.toString());
-+        if (edits.isEmpty()) return value;
++        if (TextUtils.isEmpty(value)) return value;
++        boolean replace = isEnabled(REPLACE_VISUAL);
++        boolean mask = isEnabled(HIDE_SWEAR) && isEnabled(WORD_ONLY);
++        boolean plugins = SafeGramPlugins.active();
++        if (!replace && !mask && !plugins) return value;
 +        SpannableStringBuilder result = new SpannableStringBuilder(value);
-+        for (SafeGramText.Edit edit : edits) {
-+            result.replace(edit.start, edit.end, edit.value);
++        if (replace || mask) {
++            ArrayList<SafeGramText.Edit> edits = SafeGramText.swearEdits(value.toString());
++            for (SafeGramText.Edit edit : edits) {
++                String v = edit.value;
++                if (!replace) {
++                    StringBuilder dots = new StringBuilder();
++                    for (int k = 0; k < Math.max(3, v.length()); k++) dots.append('•');
++                    v = dots.toString();
++                }
++                result.replace(edit.start, edit.end, v);
++            }
 +        }
-+        return result;
++        if (plugins) {
++            for (SafeGramText.Edit edit : SafeGramPlugins.edits(result.toString(), false)) {
++                result.replace(edit.start, edit.end, edit.value);
++            }
++        }
++        return result.toString().contentEquals(value) ? value : result;
++    }
++
++    private static String applyEdits(String text, ArrayList<SafeGramText.Edit> edits, ArrayList<TLRPC.MessageEntity> entities) {
++        text = SafeGramText.apply(text, edits);
++        if (entities != null) {
++            for (SafeGramText.Edit edit : edits) {
++                int delta = edit.value.length() - (edit.end - edit.start);
++                for (TLRPC.MessageEntity entity : entities) {
++                    if (entity.offset >= edit.end) {
++                        entity.offset += delta;
++                    } else if (entity.offset + entity.length > edit.start) {
++                        entity.length = Math.max(0, entity.length + delta);
++                    }
++                }
++            }
++        }
++        return text;
 +    }
 +
 +    /** Rewrites a message or caption before it is sent; formatting entities are moved along. */
@@ -137,30 +288,189 @@ index 863b2d8..5459dab 100644
 +            text = SafeGramText.apply(text, SafeGramText.autocorrectEdits(text));
 +        }
 +        if (isEnabled(REPLACE_OUTGOING)) {
-+            ArrayList<SafeGramText.Edit> edits = SafeGramText.swearEdits(text);
-+            text = SafeGramText.apply(text, edits);
-+            if (entities != null) {
-+                for (SafeGramText.Edit edit : edits) {
-+                    int delta = edit.value.length() - (edit.end - edit.start);
-+                    for (TLRPC.MessageEntity entity : entities) {
-+                        if (entity.offset >= edit.end) {
-+                            entity.offset += delta;
-+                        } else if (entity.offset + entity.length > edit.start) {
-+                            entity.length = Math.max(0, entity.length + delta);
-+                        }
-+                    }
-+                }
-+            }
++            text = applyEdits(text, SafeGramText.swearEdits(text), entities);
++        }
++        if (SafeGramPlugins.active()) {
++            text = applyEdits(text, SafeGramPlugins.edits(text, true), entities);
 +        }
 +        return text;
      }
  }
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramPlugins.java b/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramPlugins.java
+new file mode 100644
+index 0000000..671461a
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramPlugins.java
+@@ -0,0 +1,163 @@
++package org.telegram.messenger;
++
++import android.content.Context;
++import android.net.Uri;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.io.ByteArrayOutputStream;
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.InputStream;
++import java.util.ArrayList;
++import java.util.Iterator;
++import java.util.Locale;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/**
++ * SafeGram plugins: ".plugin" files are plain JSON, no code is executed.
++ * {"name":"My plugin","version":"1.0","author":"me","description":"...",
++ *  "replace":{"щас":"сейчас"}, "outgoing_only":false, "hide_words":["слово"]}
++ */
++public final class SafeGramPlugins {
++    private SafeGramPlugins() {}
++
++    public static final class Plugin {
++        public String file, name = "", version = "", author = "", description = "";
++        public boolean outgoingOnly;
++        public final ArrayList<Pattern> from = new ArrayList<>();
++        public final ArrayList<String> to = new ArrayList<>();
++        public final ArrayList<Pattern> hide = new ArrayList<>();
++        public boolean enabled() {
++            return SafeGramFilter.isEnabledRaw("plugin_on_" + file, true);
++        }
++    }
++
++    private static ArrayList<Plugin> cache;
++
++    private static File dir() {
++        File d = new File(ApplicationLoader.applicationContext.getFilesDir(), "safegram_plugins");
++        if (!d.exists()) d.mkdirs();
++        return d;
++    }
++
++    private static Pattern word(String w) {
++        return Pattern.compile("(?<![\\p{L}\\p{N}_])" + Pattern.quote(w) + "(?![\\p{L}\\p{N}_])",
++                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
++    }
++
++    public static synchronized ArrayList<Plugin> list() {
++        if (cache != null) return cache;
++        ArrayList<Plugin> result = new ArrayList<>();
++        File[] files = dir().listFiles();
++        if (files != null) {
++            for (File f : files) {
++                if (!f.getName().endsWith(".plugin")) continue;
++                try {
++                    result.add(parse(f.getName(), read(new java.io.FileInputStream(f))));
++                } catch (Throwable e) {
++                    FileLog.e(e);
++                }
++            }
++        }
++        cache = result;
++        return result;
++    }
++
++    private static String read(InputStream in) throws Exception {
++        ByteArrayOutputStream out = new ByteArrayOutputStream();
++        byte[] buf = new byte[4096];
++        int n, total = 0;
++        while ((n = in.read(buf)) > 0) {
++            total += n;
++            if (total > 256 * 1024) throw new Exception("plugin too large");
++            out.write(buf, 0, n);
++        }
++        in.close();
++        return out.toString("UTF-8");
++    }
++
++    private static Plugin parse(String file, String json) throws Exception {
++        JSONObject o = new JSONObject(json);
++        Plugin p = new Plugin();
++        p.file = file;
++        p.name = o.optString("name", file);
++        p.version = o.optString("version", "");
++        p.author = o.optString("author", "");
++        p.description = o.optString("description", "");
++        p.outgoingOnly = o.optBoolean("outgoing_only", false);
++        JSONObject rep = o.optJSONObject("replace");
++        if (rep != null) {
++            Iterator<String> keys = rep.keys();
++            while (keys.hasNext()) {
++                String k = keys.next();
++                if (k.isEmpty()) continue;
++                p.from.add(word(k));
++                p.to.add(rep.getString(k));
++            }
++        }
++        JSONArray hide = o.optJSONArray("hide_words");
++        if (hide != null) {
++            for (int i = 0; i < hide.length(); i++) {
++                String w = hide.getString(i);
++                if (!w.isEmpty()) p.hide.add(word(w));
++            }
++        }
++        return p;
++    }
++
++    /** Returns the plugin name, or throws when the file is not a valid plugin. */
++    public static synchronized String install(Uri uri) throws Exception {
++        String json = read(ApplicationLoader.applicationContext.getContentResolver().openInputStream(uri));
++        Plugin p = parse("x", json);
++        String file = p.name.replaceAll("[^\\p{L}\\p{N}._-]", "_") + ".plugin";
++        FileOutputStream out = new FileOutputStream(new File(dir(), file));
++        out.write(json.getBytes("UTF-8"));
++        out.close();
++        cache = null;
++        return p.name;
++    }
++
++    public static synchronized void remove(Plugin p) {
++        new File(dir(), p.file).delete();
++        cache = null;
++    }
++
++    public static boolean active() {
++        for (Plugin p : list()) if (p.enabled()) return true;
++        return false;
++    }
++
++    public static ArrayList<SafeGramText.Edit> edits(String text, boolean outgoing) {
++        ArrayList<SafeGramText.Edit> edits = new ArrayList<>();
++        StringBuilder cur = new StringBuilder(text);
++        for (Plugin p : list()) {
++            if (!p.enabled()) continue;
++            if (!outgoing && p.outgoingOnly) continue;
++            for (int i = 0; i < p.from.size(); i++) collect(p.from.get(i), p.to.get(i), cur, edits);
++            if (!outgoing) {
++                for (Pattern h : p.hide) collect(h, null, cur, edits);
++            }
++        }
++        return edits;
++    }
++
++    private static void collect(Pattern pattern, String value, StringBuilder cur, ArrayList<SafeGramText.Edit> edits) {
++        Matcher m = pattern.matcher(cur.toString());
++        int shift = 0;
++        while (m.find()) {
++            String v = value;
++            if (v == null) {
++                StringBuilder d = new StringBuilder();
++                for (int k = 0; k < Math.max(3, m.end() - m.start()); k++) d.append('•');
++                v = d.toString();
++            }
++            SafeGramText.Edit e = SafeGramText.edit(m.start() + shift, m.end() + shift, v);
++            cur.replace(e.start, e.end, e.value);
++            edits.add(e);
++            shift += v.length() - (m.end() - m.start());
++        }
++    }
++}
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramText.java b/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramText.java
 new file mode 100644
-index 0000000..e24869d
+index 0000000..dbf37af
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/SafeGramText.java
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,174 @@
 +package org.telegram.messenger;
 +
 +import java.util.ArrayList;
@@ -181,6 +491,10 @@ index 0000000..e24869d
 +            this.end = end;
 +            this.value = value;
 +        }
++    }
++
++    public static Edit edit(int start, int end, String value) {
++        return new Edit(start, end, value);
 +    }
 +
 +    private static final class Rule {
@@ -351,8 +665,684 @@ index d667d9c..9a57ee7 100644
          String message = sendMessageParams.message;
          String caption = sendMessageParams.caption;
          TLRPC.MessageMedia location = sendMessageParams.location;
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
+index f0c98d1..78dd07b 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java
+@@ -317,7 +317,7 @@ public class SharedConfig {
+     public static boolean useSystemBoldFont;
+     public static int fontSize = 16;
+     public static boolean fontSizeIsDefault;
+-    public static int bubbleRadius = 17;
++    public static int bubbleRadius = 22;
+     public static int ivFontSize = 16;
+     public static boolean proxyRotationEnabled;
+     public static int proxyRotationTimeout;
+@@ -610,7 +610,7 @@ public class SharedConfig {
+             repeatMode = preferences.getInt("repeatMode", 0);
+             fontSize = preferences.getInt("fons_size", AndroidUtilities.isTablet() && !AndroidUtilities.isFold() ? 18 : 16);
+             fontSizeIsDefault = !preferences.contains("fons_size");
+-            bubbleRadius = preferences.getInt("bubbleRadius", 17);
++            bubbleRadius = preferences.getInt("bubbleRadius", 22);
+             ivFontSize = preferences.getInt("iv_font_size", fontSize);
+             allowBigEmoji = preferences.getBoolean("allowBigEmoji", true);
+             useSystemEmoji = preferences.getBoolean("useSystemEmoji", false);
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java b/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java
+index 3abf799..d734fb0 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java
+@@ -25,8 +25,8 @@ import java.util.Arrays;
+ public class UserConfig extends BaseController {
+ 
+     public static int selectedAccount;
+-    public final static int MAX_ACCOUNT_DEFAULT_COUNT = 3;
+-    public final static int MAX_ACCOUNT_COUNT = 4;
++    public final static int MAX_ACCOUNT_DEFAULT_COUNT = 16;
++    public final static int MAX_ACCOUNT_COUNT = 16;
+ 
+     private final Object sync = new Object();
+     private volatile boolean configLoaded;
+@@ -123,7 +123,7 @@ public class UserConfig extends BaseController {
+     }
+ 
+     public static int getMaxAccountCount() {
+-        return hasPremiumOnAccounts() ? 5 : 3;
++        return MAX_ACCOUNT_COUNT;
+     }
+ 
+     public int getNewMessageId() {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+index 772679c..7ba0127 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+@@ -17543,9 +17543,16 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+             safePaint.setColor(0xFF424A53);
+             safePaint.setTextSize(dp(14));
+             safePaint.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+-            String label = "Контент скрыт SafeGram";
++            String label = "Сообщение скрыто";
+             float x = Math.max(dp(12), (getWidth() - safePaint.measureText(label)) / 2f);
+-            canvas.drawText(label, x, Math.max(dp(30), getHeight() / 2f + dp(5)), safePaint);
++            canvas.drawText(label, x, Math.max(dp(26), getHeight() / 2f), safePaint);
++            String why = SafeGramFilter.reason(currentMessageObject);
++            if (!why.isEmpty()) {
++                safePaint.setTextSize(dp(10));
++                safePaint.setColor(0xFF7B8591);
++                safePaint.setTypeface(android.graphics.Typeface.DEFAULT);
++                canvas.drawText(why, Math.max(dp(12), getWidth() - dp(12) - safePaint.measureText(why)), Math.max(dp(42), getHeight() - dp(6)), safePaint);
++            }
+             return;
+         }
+         if (currentMessageObject == null) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+index 52638cf..00e3f27 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+@@ -469,6 +469,25 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+         frameLayout.setClipToPadding(false);
+         frameLayout.setClipChildren(false);
+         setContentView(frameLayout);
++        try {
++            SafeGramIsland island = new SafeGramIsland(this);
++            android.widget.FrameLayout.LayoutParams islandParams = new android.widget.FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
++            islandParams.topMargin = AndroidUtilities.statusBarHeight + AndroidUtilities.dp(4);
++            frameLayout.addView(island, islandParams);
++            // Highest refresh rate of the screen for smoother scrolling and animations.
++            android.view.Display.Mode best = null;
++            for (android.view.Display.Mode mode : getWindowManager().getDefaultDisplay().getSupportedModes()) {
++                if (best == null || mode.getRefreshRate() > best.getRefreshRate()) best = mode;
++            }
++            if (best != null && android.os.Build.VERSION.SDK_INT >= 23) {
++                android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
++                lp.preferredDisplayModeId = best.getModeId();
++                getWindow().setAttributes(lp);
++            }
++        } catch (Throwable e) {
++            FileLog.e(e);
++        }
++        SafeGramThemes.check();
+         rootAnimatedInsetsListener = new WindowAnimatedInsetsProvider(frameLayout);
+         PipCoordinator.getInstance().onActivityCreate(this, createActivityVisibilityController(false));
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LoginActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LoginActivity.java
+index 55e4650..8312fe1 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LoginActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LoginActivity.java
+@@ -2518,7 +2518,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
+                 });
+             }
+ 
+-            final boolean allowTestBackend = (BuildVars.DEBUG_VERSION || TEST_BACKEND_IN_STORE && !BuildConfig.BUNDLE) || getConnectionsManager().isTestBackend();
++            final boolean allowTestBackend = false; // SafeGram: always the real Telegram servers
+             if (allowTestBackend && activityMode == MODE_LOGIN) {
+                 testBackendCheckBox = new CheckBoxCell(context, 2);
+                 testBackendCheckBox.setText(getString(R.string.DebugTestBackend), "", testBackend = getConnectionsManager().isTestBackend(), false);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+index 9c844fe..a2a6d7a 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+@@ -162,6 +162,7 @@ import org.telegram.messenger.MessagesStorage;
+ import org.telegram.messenger.NotificationCenter;
+ import org.telegram.messenger.NotificationsController;
+ import org.telegram.messenger.R;
++import org.telegram.ui.SafeGramSettings;
+ import org.telegram.messenger.SendMessagesHelper;
+ import org.telegram.messenger.SharedConfig;
+ import org.telegram.messenger.SvgHelper;
+@@ -584,6 +585,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+ 
+     private final static int add_contact = 1;
+     private final static int block_contact = 2;
++    private final static int safegram_shadow = 9101;
+     private final static int share_contact = 3;
+     private final static int edit_contact = 4;
+     private final static int delete_contact = 5;
+@@ -650,6 +652,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+     private int privacyRow;
+     private int dataRow;
+     private int chatRow;
++    private int safeGramRow;
+     private int filtersRow;
+     private int liteModeRow;
+     private int stickersRow;
+@@ -2994,6 +2997,16 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+                         return;
+                     }
+                     finishFragment();
++                } else if (id == safegram_shadow) {
++                    final String sid = String.valueOf(userId);
++                    final boolean was = org.telegram.messenger.SafeGramFilter.shadowIds().contains(sid);
++                    if (was) {
++                        org.telegram.messenger.SafeGramFilter.shadowRemove(sid);
++                    } else {
++                        org.telegram.messenger.SafeGramFilter.shadowAdd(userId);
++                    }
++                    android.widget.Toast.makeText(getParentActivity(), was ? "Теневой бан снят. Переоткройте чат." : "Добавлен в теневой бан. Переоткройте чат.", android.widget.Toast.LENGTH_LONG).show();
++                    createActionBarMenu(false);
+                 } else if (id == block_contact) {
+                     onBlockContactClicked(false);
+                 } else if (id == add_contact) {
+@@ -4979,6 +4992,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+                 presentFragment(new PrivacySettingsActivity().setCurrentPassword(currentPassword));
+             } else if (position == dataRow) {
+                 presentFragment(new DataSettingsActivity());
++            } else if (position == safeGramRow) {
++                SafeGramSettings.show(this);
+             } else if (position == chatRow) {
+                 presentFragment(new ThemeActivity(ThemeActivity.THEME_TYPE_BASIC));
+             } else if (position == filtersRow) {
+@@ -11523,6 +11538,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+         privacyRow = -1;
+         dataRow = -1;
+         chatRow = -1;
++        safeGramRow = -1;
+         filtersRow = -1;
+         liteModeRow = -1;
+         stickersRow = -1;
+@@ -11688,6 +11704,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+ 
+                 settingsSectionRow2 = rowCount++;
+                 chatRow = rowCount++;
++                safeGramRow = rowCount++;
+                 privacyRow = rowCount++;
+                 notificationRow = rowCount++;
+                 dataRow = rowCount++;
+@@ -13098,6 +13115,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+                     otherItem.addSubItem(edit_contact, R.drawable.msg_edit, LocaleController.getString(R.string.EditContact));
+                     otherItem.addSubItem(delete_contact, R.drawable.msg_delete, LocaleController.getString(R.string.DeleteContact));
+                 }
++                otherItem.addSubItem(safegram_shadow, R.drawable.msg_block, org.telegram.messenger.SafeGramFilter.shadowIds().contains(String.valueOf(userId)) ? "Снять теневой бан" : "В теневой бан");
+                 if (!UserObject.isDeleted(user) && !isBot && currentEncryptedChat == null && !userBlocked && userId != 333000 && userId != 777000 && userId != 42777) {
+                     if (!BuildVars.IS_BILLING_UNAVAILABLE && !user.self && !user.bot && !MessagesController.isSupportUser(user) && !getMessagesController().premiumPurchaseBlocked()) {
+                         StarsController.getInstance(currentAccount).loadStarGifts();
+@@ -14707,6 +14725,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+                         textCell.setTextAndIcon(LocaleController.getString(R.string.PrivacySettings), R.drawable.msg2_secret, true);
+                     } else if (position == dataRow) {
+                         textCell.setTextAndIcon(LocaleController.getString(R.string.DataSettings), R.drawable.msg2_data, true);
++                    } else if (position == safeGramRow) {
++                        textCell.setTextAndIcon("SafeGram · by @oixaf", R.drawable.msg2_secret, true);
+                     } else if (position == chatRow) {
+                         textCell.setTextAndIcon(LocaleController.getString(R.string.ChatSettings), R.drawable.msg2_discussion, true);
+                     } else if (position == filtersRow) {
+@@ -15178,7 +15198,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+                 int position = holder.getAdapterPosition();
+                 return position == notificationRow || position == numberRow || position == privacyRow ||
+                         position == languageRow || position == setUsernameRow || position == bioRow ||
+-                        position == versionRow || position == dataRow || position == chatRow ||
++                        position == versionRow || position == dataRow || position == chatRow || position == safeGramRow ||
+                         position == questionRow || position == devicesRow || position == filtersRow || position == stickersRow ||
+                         position == faqRow || position == policyRow || position == sendLogsRow || position == sendLastLogsRow ||
+                         position == clearLogsRow || position == switchBackendRow || position == setAvatarRow ||
+@@ -15224,7 +15244,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+                     position == subscribersRow || position == subscribersRequestsRow || position == administratorsRow || position == settingsRow || position == blockedUsersRow ||
+                     position == addMemberRow || position == joinRow || position == unblockRow ||
+                     position == sendMessageRow || position == notificationRow || position == privacyRow ||
+-                    position == languageRow || position == dataRow || position == chatRow ||
++                    position == languageRow || position == dataRow || position == chatRow || position == safeGramRow ||
+                     position == questionRow || position == devicesRow || position == filtersRow || position == stickersRow ||
+                     position == faqRow || position == policyRow || position == sendLogsRow || position == sendLastLogsRow ||
+                     position == clearLogsRow || position == switchBackendRow || position == setAvatarRow || position == addToGroupButtonRow || position == inviteToBotRow ||
+@@ -16559,6 +16579,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+             put(++pointer, dataRow, sparseIntArray);
+             put(++pointer, liteModeRow, sparseIntArray);
+             put(++pointer, chatRow, sparseIntArray);
++            put(++pointer, safeGramRow, sparseIntArray);
+             put(++pointer, filtersRow, sparseIntArray);
+             put(++pointer, stickersRow, sparseIntArray);
+             put(++pointer, devicesRow, sparseIntArray);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SafeGramIsland.java b/TMessagesProj/src/main/java/org/telegram/ui/SafeGramIsland.java
+new file mode 100644
+index 0000000..757fd53
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SafeGramIsland.java
+@@ -0,0 +1,127 @@
++package org.telegram.ui;
++
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.RectF;
++import android.graphics.Typeface;
++import android.text.TextUtils;
++import android.view.View;
++
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.MediaController;
++import org.telegram.messenger.MessageObject;
++import org.telegram.messenger.NotificationCenter;
++import org.telegram.messenger.SafeGramFilter;
++import org.telegram.messenger.UserConfig;
++
++import static org.telegram.messenger.AndroidUtilities.dp;
++
++/** Pill at the top of the screen that shows the playing track. Tap: pause or resume. */
++public class SafeGramIsland extends View implements NotificationCenter.NotificationCenterDelegate {
++    private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint accent = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final RectF rect = new RectF();
++    private String title = "";
++    private boolean paused;
++    private float progress; // 0..1 open animation
++
++    public SafeGramIsland(Context context) {
++        super(context);
++        bg.setColor(0xF2000000);
++        text.setColor(0xFFFFFFFF);
++        text.setTextSize(dp(13));
++        text.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
++        accent.setColor(0xFF4FC3F7);
++        setVisibility(GONE);
++        setOnClickListener(v -> {
++            MediaController mc = MediaController.getInstance();
++            MessageObject m = mc.getPlayingMessageObject();
++            if (m == null) return;
++            if (mc.isMessagePaused()) mc.playMessage(m); else mc.pauseMessage(m);
++        });
++    }
++
++    private void register(boolean add) {
++        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
++            NotificationCenter nc = NotificationCenter.getInstance(a);
++            if (add) {
++                nc.addObserver(this, NotificationCenter.messagePlayingDidStart);
++                nc.addObserver(this, NotificationCenter.messagePlayingPlayStateChanged);
++                nc.addObserver(this, NotificationCenter.messagePlayingDidReset);
++            } else {
++                nc.removeObserver(this, NotificationCenter.messagePlayingDidStart);
++                nc.removeObserver(this, NotificationCenter.messagePlayingPlayStateChanged);
++                nc.removeObserver(this, NotificationCenter.messagePlayingDidReset);
++            }
++        }
++    }
++
++    @Override
++    protected void onAttachedToWindow() {
++        super.onAttachedToWindow();
++        register(true);
++        update();
++    }
++
++    @Override
++    protected void onDetachedFromWindow() {
++        super.onDetachedFromWindow();
++        register(false);
++    }
++
++    @Override
++    public void didReceivedNotification(int id, int account, Object... args) {
++        update();
++    }
++
++    private void update() {
++        MessageObject m = MediaController.getInstance().getPlayingMessageObject();
++        boolean show = m != null && m.isMusic() && SafeGramFilter.isEnabled(SafeGramFilter.ISLAND);
++        if (show) {
++            String name = m.getMusicTitle();
++            String artist = m.getMusicAuthor();
++            title = TextUtils.isEmpty(artist) ? name : artist + " — " + name;
++            paused = MediaController.getInstance().isMessagePaused();
++            if (getVisibility() != VISIBLE) {
++                setVisibility(VISIBLE);
++                setScaleX(0.6f);
++                setScaleY(0.6f);
++                setAlpha(0f);
++            }
++            animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(260).setInterpolator(new android.view.animation.OvershootInterpolator(1.1f)).start();
++            requestLayout();
++            invalidate();
++        } else if (getVisibility() == VISIBLE) {
++            animate().scaleX(0.6f).scaleY(0.6f).alpha(0f).setDuration(180).withEndAction(() -> setVisibility(GONE)).start();
++        }
++    }
++
++    @Override
++    protected void onMeasure(int w, int h) {
++        float tw = Math.min(text.measureText(title == null ? "" : title), dp(190));
++        setMeasuredDimension((int) tw + dp(78), dp(36));
++    }
++
++    @Override
++    protected void onDraw(Canvas canvas) {
++        rect.set(0, 0, getWidth(), getHeight());
++        canvas.drawRoundRect(rect, getHeight() / 2f, getHeight() / 2f, bg);
++        float cy = getHeight() / 2f;
++        // play / pause icon
++        if (paused) {
++            android.graphics.Path p = new android.graphics.Path();
++            p.moveTo(dp(14), cy - dp(7));
++            p.lineTo(dp(14), cy + dp(7));
++            p.lineTo(dp(26), cy);
++            p.close();
++            canvas.drawPath(p, accent);
++        } else {
++            canvas.drawRoundRect(dp(14), cy - dp(7), dp(18), cy + dp(7), dp(1), dp(1), accent);
++            canvas.drawRoundRect(dp(22), cy - dp(7), dp(26), cy + dp(7), dp(1), dp(1), accent);
++        }
++        CharSequence t = TextUtils.ellipsize(title, new android.text.TextPaint(text), getWidth() - dp(46) - dp(14), TextUtils.TruncateAt.END);
++        canvas.drawText(t, 0, t.length(), dp(36), cy + dp(5), text);
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SafeGramSettings.java b/TMessagesProj/src/main/java/org/telegram/ui/SafeGramSettings.java
+new file mode 100644
+index 0000000..cd7deaf
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SafeGramSettings.java
+@@ -0,0 +1,213 @@
++package org.telegram.ui;
++
++import android.content.Context;
++import android.content.Intent;
++import android.net.Uri;
++import android.text.InputType;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.Toast;
++
++import androidx.activity.result.ActivityResultLauncher;
++import androidx.activity.result.contract.ActivityResultContracts;
++
++import org.telegram.messenger.MessagesController;
++import org.telegram.messenger.SafeGramFilter;
++import org.telegram.messenger.SafeGramPlugins;
++import org.telegram.messenger.UserConfig;
++import org.telegram.tgnet.TLObject;
++import org.telegram.tgnet.TLRPC;
++import org.telegram.ui.ActionBar.AlertDialog;
++import org.telegram.ui.ActionBar.BaseFragment;
++import org.telegram.ui.Cells.TextCheckCell;
++import org.telegram.ui.Cells.TextSettingsCell;
++
++import java.util.ArrayList;
++
++/** Main SafeGram settings window (Settings -> SafeGram). */
++public final class SafeGramSettings {
++    private SafeGramSettings() {}
++
++    private static final String[] KEYS = {
++            SafeGramFilter.HIDE_SWEAR, SafeGramFilter.WORD_ONLY, SafeGramFilter.HIDE_ADULT, SafeGramFilter.HIDE_GORE,
++            SafeGramFilter.REPLACE_OUTGOING, SafeGramFilter.REPLACE_VISUAL, SafeGramFilter.AUTOCORRECT, SafeGramFilter.ISLAND, SafeGramFilter.REMOTE_THEME
++    };
++    private static final String[] TITLES = {
++            "Скрывать маты", "Скрывать только слово, не всё сообщение", "Скрывать 18+", "Скрывать жестокость",
++            "Заменять мои маты", "Заменять все маты (визуально)", "Автоисправление", "Остров с музыкой", "Тема от автора (зима, хеллоуин)"
++    };
++
++    private static void toast(Context c, String s) {
++        Toast.makeText(c, s, Toast.LENGTH_LONG).show();
++    }
++
++    private static TextSettingsCell button(Context context, String text, Runnable action) {
++        TextSettingsCell cell = new TextSettingsCell(context);
++        cell.setText(text, true);
++        cell.setOnClickListener(v -> action.run());
++        return cell;
++    }
++
++    public static void show(BaseFragment fragment) {
++        final Context context = fragment.getParentActivity();
++        if (context == null) return;
++        LinearLayout layout = new LinearLayout(context);
++        layout.setOrientation(LinearLayout.VERTICAL);
++        for (int i = 0; i < KEYS.length; i++) {
++            final String key = KEYS[i];
++            final TextCheckCell cell = new TextCheckCell(context);
++            cell.setTextAndCheck(TITLES[i], SafeGramFilter.isEnabled(key), true);
++            cell.setOnClickListener(v -> {
++                boolean value = !SafeGramFilter.isEnabled(key);
++                SafeGramFilter.setEnabled(key, value);
++                cell.setChecked(value);
++            });
++            layout.addView(cell, new LinearLayout.LayoutParams(-1, -2));
++        }
++        layout.addView(button(context, "Теневой бан (" + SafeGramFilter.shadowIds().size() + ")", () -> showShadow(fragment)), new LinearLayout.LayoutParams(-1, -2));
++        layout.addView(button(context, "Плагины (" + SafeGramPlugins.list().size() + ")", () -> showPlugins(fragment)), new LinearLayout.LayoutParams(-1, -2));
++        layout.addView(button(context, "Свой API ID и API Hash", () -> showApi(fragment)), new LinearLayout.LayoutParams(-1, -2));
++        ScrollView scroll = new ScrollView(context);
++        scroll.addView(layout);
++        AlertDialog.Builder builder = new AlertDialog.Builder(context);
++        builder.setTitle("SafeGram by @oixaf");
++        builder.setView(scroll);
++        builder.setPositiveButton("OK", null);
++        fragment.showDialog(builder.create());
++    }
++
++    private static void showShadow(BaseFragment fragment) {
++        final Context context = fragment.getParentActivity();
++        if (context == null) return;
++        final ArrayList<String> ids = new ArrayList<>(SafeGramFilter.shadowIds());
++        AlertDialog.Builder builder = new AlertDialog.Builder(context);
++        builder.setTitle("Теневой бан");
++        if (ids.isEmpty()) {
++            builder.setMessage("Список пуст. Сообщения этих людей будут скрыты. Нажмите «Добавить» и введите @username или числовой ID. Username находится, если вы уже видели этого человека в Telegram.");
++        } else {
++            String[] items = new String[ids.size()];
++            for (int i = 0; i < items.length; i++) {
++                TLRPC.User u = MessagesController.getInstance(UserConfig.selectedAccount).getUser(Long.parseLong(ids.get(i)));
++                items[i] = (u != null ? u.first_name + (u.username != null ? " @" + u.username : "") + " · " : "") + ids.get(i) + "  (нажмите, чтобы убрать)";
++            }
++            builder.setItems(items, (d, which) -> {
++                SafeGramFilter.shadowRemove(ids.get(which));
++                toast(context, "Убрано из теневого бана");
++            });
++        }
++        builder.setPositiveButton("Добавить", (d, w) -> {
++            EditText edit = new EditText(context);
++            edit.setHint("@username или ID");
++            edit.setInputType(InputType.TYPE_CLASS_TEXT);
++            AlertDialog.Builder b = new AlertDialog.Builder(context);
++            b.setTitle("Теневой бан");
++            b.setView(edit);
++            b.setPositiveButton("Добавить", (d2, w2) -> {
++                String t = edit.getText().toString().trim();
++                try {
++                    long id;
++                    if (t.matches("\\d+")) {
++                        id = Long.parseLong(t);
++                    } else {
++                        TLObject o = MessagesController.getInstance(UserConfig.selectedAccount).getUserOrChat(t.replace("@", ""));
++                        if (!(o instanceof TLRPC.User)) {
++                            toast(context, "Не нашёл такого человека. Введите числовой ID.");
++                            return;
++                        }
++                        id = ((TLRPC.User) o).id;
++                    }
++                    SafeGramFilter.shadowAdd(id);
++                    toast(context, "Добавлено. Переоткройте чат.");
++                } catch (Exception e) {
++                    toast(context, "Неверный ввод");
++                }
++            });
++            b.setNegativeButton("Отмена", null);
++            fragment.showDialog(b.create());
++        });
++        builder.setNegativeButton("Закрыть", null);
++        fragment.showDialog(builder.create());
++    }
++
++    private static void showPlugins(BaseFragment fragment) {
++        final Context context = fragment.getParentActivity();
++        if (context == null) return;
++        LinearLayout layout = new LinearLayout(context);
++        layout.setOrientation(LinearLayout.VERTICAL);
++        for (SafeGramPlugins.Plugin p : SafeGramPlugins.list()) {
++            final TextCheckCell cell = new TextCheckCell(context);
++            String info = (p.version.isEmpty() ? "" : "v" + p.version) + (p.author.isEmpty() ? "" : " · " + p.author) + (p.description.isEmpty() ? "" : "\n" + p.description) + "\n(удерживайте, чтобы удалить)";
++            cell.setTextAndValueAndCheck(p.name, info.trim(), p.enabled(), true, true);
++            cell.setOnClickListener(v -> {
++                boolean value = !p.enabled();
++                SafeGramFilter.setEnabledRaw("plugin_on_" + p.file, value);
++                cell.setChecked(value);
++            });
++            cell.setOnLongClickListener(v -> {
++                SafeGramPlugins.remove(p);
++                layout.removeView(cell);
++                toast(context, "Плагин удалён");
++                return true;
++            });
++            layout.addView(cell, new LinearLayout.LayoutParams(-1, -2));
++        }
++        ScrollView scroll = new ScrollView(context);
++        scroll.addView(layout);
++        AlertDialog.Builder builder = new AlertDialog.Builder(context);
++        builder.setTitle("Плагины (.plugin)");
++        builder.setView(scroll);
++        builder.setPositiveButton("Установить из файла", (d, w) -> pick(fragment));
++        builder.setNegativeButton("Закрыть", null);
++        fragment.showDialog(builder.create());
++    }
++
++    private static void pick(BaseFragment fragment) {
++        final android.app.Activity activity = fragment.getParentActivity();
++        if (!(activity instanceof androidx.activity.ComponentActivity)) return;
++        final ActivityResultLauncher<?>[] holder = new ActivityResultLauncher<?>[1];
++        holder[0] = ((androidx.activity.ComponentActivity) activity).getActivityResultRegistry().register(
++                "safegram_plugin", new ActivityResultContracts.GetContent(), (Uri uri) -> {
++                    if (holder[0] != null) holder[0].unregister();
++                    if (uri == null) return;
++                    try {
++                        String name = SafeGramPlugins.install(uri);
++                        toast(activity, "Плагин «" + name + "» установлен");
++                    } catch (Throwable e) {
++                        toast(activity, "Это не SafeGram-плагин (нужен JSON, не более 256 КБ)");
++                    }
++                });
++        ((ActivityResultLauncher<String>) holder[0]).launch("*/*");
++    }
++
++    private static void showApi(BaseFragment fragment) {
++        final Context context = fragment.getParentActivity();
++        if (context == null) return;
++        LinearLayout layout = new LinearLayout(context);
++        layout.setOrientation(LinearLayout.VERTICAL);
++        final EditText id = new EditText(context);
++        id.setHint("API ID (число)");
++        id.setInputType(InputType.TYPE_CLASS_NUMBER);
++        id.setText(SafeGramFilter.apiId() == 0 ? "" : String.valueOf(SafeGramFilter.apiId()));
++        final EditText hash = new EditText(context);
++        hash.setHint("API Hash");
++        hash.setText(SafeGramFilter.apiHash());
++        layout.addView(id);
++        layout.addView(hash);
++        AlertDialog.Builder builder = new AlertDialog.Builder(context);
++        builder.setTitle("Свой API (my.telegram.org)");
++        builder.setMessage("Пустые поля = встроенный ключ. После сохранения полностью закройте и откройте приложение.");
++        builder.setView(layout);
++        builder.setPositiveButton("Сохранить", (d, w) -> {
++            try {
++                String i = id.getText().toString().trim();
++                SafeGramFilter.setApi(i.isEmpty() ? 0 : Integer.parseInt(i), hash.getText().toString().trim());
++                toast(context, "Сохранено. Перезапустите приложение.");
++            } catch (Exception e) {
++                toast(context, "API ID должен быть числом");
++            }
++        });
++        builder.setNegativeButton("Отмена", null);
++        fragment.showDialog(builder.create());
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SafeGramThemes.java b/TMessagesProj/src/main/java/org/telegram/ui/SafeGramThemes.java
+new file mode 100644
+index 0000000..d4fbab1
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SafeGramThemes.java
+@@ -0,0 +1,93 @@
++package org.telegram.ui;
++
++import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.ApplicationLoader;
++import org.telegram.messenger.FileLog;
++import org.telegram.messenger.SafeGramFilter;
++import org.telegram.ui.ActionBar.Theme;
++
++import java.io.ByteArrayOutputStream;
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.InputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++
++/**
++ * The mod author picks the theme for everybody by editing safegram-theme.json in the GitHub repository:
++ * {"theme":"winter"} | {"theme":"halloween"} | {"theme":"normal"}. Only people who can push to the repo can change it.
++ */
++public final class SafeGramThemes {
++    private SafeGramThemes() {}
++
++    private static final String URL_JSON = "https://raw.githubusercontent.com/wenzyy666-oss/Tg/main/safegram-theme.json";
++
++    private static final String WINTER =
++            "windowBackgroundWhite=#F5FBFF\nwindowBackgroundGray=#E1F0FA\ndialogBackground=#F5FBFF\n"
++            + "actionBarDefault=#2796F0\nactionBarDefaultIcon=#FFFFFF\nactionBarDefaultTitle=#FFFFFF\nactionBarDefaultSubtitle=#D6EEFF\n"
++            + "windowBackgroundWhiteBlackText=#0B2236\nwindowBackgroundWhiteGrayText2=#6F8CA3\nwindowBackgroundWhiteBlueText4=#1E88E5\n"
++            + "divider=#D5E6F2\nchats_menuBackground=#F5FBFF\nchats_menuName=#0B2236\nchats_name=#0B2236\nchats_message=#5E7A91\nchats_date=#7C97AB\n"
++            + "chats_unreadCounter=#29B6F6\nchats_actionBackground=#29B6F6\nchats_pinnedOverlay=#E8F4FC\n"
++            + "chat_wallpaper=#DCEFFB\nchat_inBubble=#FFFFFF\nchat_outBubble=#BFE4FF\nchat_messageTextIn=#0B2236\nchat_messageTextOut=#082033\n"
++            + "chat_inTimeText=#7C97AB\nchat_outTimeText=#4F7FA3\nchat_serviceBackground=#8A3A8FC4\n"
++            + "chat_messagePanelBackground=#FFFFFF\nchat_messagePanelText=#0B2236\nchat_messagePanelSend=#1E88E5\n";
++
++    private static final String HALLOWEEN =
++            "windowBackgroundWhite=#150F1E\nwindowBackgroundGray=#0C0812\ndialogBackground=#1E1429\n"
++            + "actionBarDefault=#1E1429\nactionBarDefaultIcon=#FF8A1F\nactionBarDefaultTitle=#FFE2C2\nactionBarDefaultSubtitle=#B99BD6\n"
++            + "windowBackgroundWhiteBlackText=#F3E9FF\nwindowBackgroundWhiteGrayText2=#9C8BB3\nwindowBackgroundWhiteBlueText4=#FF9E3D\n"
++            + "divider=#2E2240\nchats_menuBackground=#1A1325\nchats_menuName=#FFE2C2\nchats_name=#F3E9FF\nchats_message=#A895C2\nchats_date=#8D7BA6\n"
++            + "chats_unreadCounter=#FF7A00\nchats_actionBackground=#FF7A00\nchats_pinnedOverlay=#1B1328\n"
++            + "chat_wallpaper=#0C0812\nchat_inBubble=#261B33\nchat_outBubble=#B34700\nchat_messageTextIn=#F3E9FF\nchat_messageTextOut=#FFF3E6\n"
++            + "chat_inTimeText=#8D7BA6\nchat_outTimeText=#FFD2A8\nchat_serviceBackground=#80261B33\n"
++            + "chat_messagePanelBackground=#1E1429\nchat_messagePanelText=#F3E9FF\nchat_messagePanelSend=#FF9E3D\n";
++
++    public static void check() {
++        if (!SafeGramFilter.isEnabled(SafeGramFilter.REMOTE_THEME)) return;
++        new Thread(() -> {
++            try {
++                HttpURLConnection c = (HttpURLConnection) new URL(URL_JSON).openConnection();
++                c.setConnectTimeout(8000);
++                c.setReadTimeout(8000);
++                InputStream in = c.getInputStream();
++                ByteArrayOutputStream out = new ByteArrayOutputStream();
++                byte[] buf = new byte[1024];
++                int n, total = 0;
++                while ((n = in.read(buf)) > 0 && (total += n) < 4096) out.write(buf, 0, n);
++                in.close();
++                final String name = new org.json.JSONObject(out.toString("UTF-8")).optString("theme", "normal");
++                AndroidUtilities.runOnUIThread(() -> apply(name));
++            } catch (Throwable e) {
++                FileLog.e(e);
++            }
++        }, "safegram-theme").start();
++    }
++
++    private static void apply(String name) {
++        try {
++            String last = SafeGramFilter.rawString("remote_theme_applied", "");
++            if (name.equals(last)) return;
++            if (!name.equals("winter") && !name.equals("halloween") && !name.equals("normal")) return;
++            if (name.equals("normal")) {
++                String prev = SafeGramFilter.rawString("remote_theme_prev", "");
++                if (!prev.isEmpty() && !last.isEmpty()) {
++                    Theme.ThemeInfo t = Theme.getTheme(prev);
++                    if (t != null) Theme.applyTheme(t);
++                }
++            } else {
++                if (last.isEmpty() || last.equals("normal")) {
++                    Theme.ThemeInfo active = Theme.getActiveTheme();
++                    if (active != null) SafeGramFilter.setRawString("remote_theme_prev", active.getKey());
++                }
++                File f = new File(ApplicationLoader.getFilesDirFixed(), "safegram_" + name + ".tmp");
++                FileOutputStream o = new FileOutputStream(f);
++                o.write((name.equals("winter") ? WINTER : HALLOWEEN).getBytes("UTF-8"));
++                o.close();
++                Theme.applyThemeFile(f, name.equals("winter") ? "SafeGram Зима" : "SafeGram Хеллоуин", null, false);
++            }
++            SafeGramFilter.setRawString("remote_theme_applied", name);
++        } catch (Throwable e) {
++            FileLog.e(e);
++        }
++    }
++}
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
-index 9001597..07472ee 100644
+index 9001597..9587359 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
 @@ -11,6 +11,7 @@ package org.telegram.ui;
@@ -379,15 +1369,7 @@ index 9001597..07472ee 100644
          saveToGalleryOption1Row = -1;
          saveToGalleryOption2Row = -1;
          saveToGallerySectionRow = -1;
-@@ -812,6 +815,7 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
-                 sensitiveContentRow = rowCount++;
-             }
-             sendByEnterRow = rowCount++;
-+            safeGramRow = rowCount++;
-             distanceRow = rowCount++;
-             otherSectionRow = rowCount++;
-         } else {
-@@ -1230,6 +1234,8 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+@@ -1230,6 +1233,8 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
                  presentFragment(new WallpapersListActivity(WallpapersListActivity.TYPE_ALL));
              } else if (position == changeUserColor) {
                  presentFragment(new PeerColorActivity(0).setOnApplied(this));
@@ -396,18 +1378,18 @@ index 9001597..07472ee 100644
              } else if (position == sendByEnterRow) {
                  SharedPreferences preferences = MessagesController.getGlobalMainSettings();
                  boolean send = preferences.getBoolean("send_by_enter", false);
-@@ -2577,7 +2583,9 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+@@ -2577,7 +2582,9 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
              switch (holder.getItemViewType()) {
                  case TYPE_TEXT_SETTING: {
                      TextSettingsCell cell = (TextSettingsCell) holder.itemView;
 -                    if (position == nightThemeRow) {
 +                    if (position == safeGramRow) {
-+                        cell.setText("SafeGram", false);
++                        cell.setText("SafeGram · by @oixaf", false);
 +                    } else if (position == nightThemeRow) {
                          if (Theme.selectedAutoNightType == Theme.AUTO_NIGHT_TYPE_NONE || Theme.getCurrentNightTheme() == null) {
                              cell.setTextAndValue(getString(R.string.AutoNightTheme), getString(R.string.AutoNightThemeOff), false);
                          } else {
-@@ -2870,6 +2878,8 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+@@ -2870,6 +2877,8 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
                  return TYPE_TEXT_SIZE;
              } else if (position == chatListRow) {
                  return TYPE_CHAT_LIST;
@@ -416,7 +1398,7 @@ index 9001597..07472ee 100644
              } else if (position == nightThemeRow || position == browserRow) {
                  return TYPE_NIGHT_THEME;
              } else if (position == themeListRow) {
-@@ -2904,6 +2914,41 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+@@ -2904,6 +2913,43 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
          }
      }
  
@@ -427,11 +1409,13 @@ index 9001597..07472ee 100644
 +        }
 +        final String[] keys = {
 +                SafeGramFilter.HIDE_SWEAR, SafeGramFilter.HIDE_ADULT, SafeGramFilter.HIDE_GORE,
-+                SafeGramFilter.REPLACE_OUTGOING, SafeGramFilter.REPLACE_VISUAL, SafeGramFilter.AUTOCORRECT
++                SafeGramFilter.REPLACE_OUTGOING, SafeGramFilter.REPLACE_VISUAL, SafeGramFilter.AUTOCORRECT,
++                SafeGramFilter.WORD_ONLY, SafeGramFilter.ISLAND
 +        };
 +        final String[] titles = {
 +                "Скрывать маты", "Скрывать 18+", "Скрывать жестокость",
-+                "Заменять мои маты", "Заменять все маты (визуально)", "Автоисправление"
++                "Заменять мои маты", "Заменять все маты (визуально)", "Автоисправление",
++                "Скрывать только слово, не всё сообщение", "Остров с музыкой"
 +        };
 +        android.widget.LinearLayout layout = new android.widget.LinearLayout(context);
 +        layout.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -449,7 +1433,7 @@ index 9001597..07472ee 100644
 +        android.widget.ScrollView scrollView = new android.widget.ScrollView(context);
 +        scrollView.addView(layout);
 +        AlertDialog.Builder builder = new AlertDialog.Builder(context);
-+        builder.setTitle("SafeGram");
++        builder.setTitle("SafeGram by @oixaf");
 +        builder.setView(scrollView);
 +        builder.setPositiveButton("OK", null);
 +        showDialog(builder.create());
